@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Prueba de recordatorios</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#17456b">
+<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icono-192.png">
+<style>
+*{box-sizing:border-box}body{margin:0;font:18px/1.5 system-ui,sans-serif;color:#14212b;background:#fff}
+header{background:#17456b;color:#fff;padding:20px 16px}h1{font-size:28px;line-height:1.15;margin:0}
+main{max-width:680px;margin:auto;padding:8px 16px 48px}section{padding:20px 0;border-bottom:1px solid #c9d4dc}h2{font-size:22px;margin:0 0 8px}p{margin:0 0 12px}
+button,select,input,textarea{font:inherit;min-height:48px;border-radius:8px;border:1px solid #5a6b77;padding:8px 12px;width:100%;background:#fff;color:inherit}
+button{background:#17456b;color:#fff;border:0;font-weight:600;margin-top:12px}button.s{background:#fff;color:#17456b;border:2px solid #17456b}
+label{display:block;margin-top:12px;font-weight:600}ul{margin:0;padding-left:20px}li.p{border:1px solid #c9d4dc;border-radius:8px;padding:12px;margin-top:10px;list-style:none}#lista{padding:0}
+li.p b{display:block}.ok{color:#176b34}.no{color:#a3231b}li.p select{margin-top:8px}textarea{min-height:110px;font-size:14px}#msg{font-weight:600;min-height:1.5em}
+:focus-visible{outline:3px solid #d97a00;outline-offset:2px}
+</style></head><body>
+<header><h1>Prueba de recordatorios</h1></header><main>
+<section><h2>1. Tu teléfono</h2><ul id="info"></ul><button id="permiso">Activar avisos</button></section>
+<section><h2>2. Prueba A: solo la web</h2><p>Programá un aviso y poné el teléfono como indica el caso. No abrás la app hasta que pase la hora.</p>
+<label for="caso">Caso</label><select id="caso"><option>App abierta</option><option>Usando otra app</option><option>Pantalla bloqueada</option><option>App cerrada</option></select>
+<label for="min">Minutos de espera</label><input id="min" type="number" min="0.05" step="any" value="5" inputmode="decimal">
+<button id="programar">Programar aviso</button><p id="msg" role="status"></p></section>
+<section><h2>3. Prueba B: con servidor</h2><p>Pegá la clave pública que te dio la PC, conectá el teléfono y pasá el texto resultante a la PC.</p>
+<label for="clave">Clave pública</label><input id="clave" autocomplete="off" autocapitalize="off" spellcheck="false">
+<button id="suscribir">Conectar con el servidor</button><label for="sus">Texto para la PC</label><textarea id="sus" readonly></textarea><button id="copiaSus" class="s">Copiar texto</button></section>
+<section><h2>4. Resultados</h2><ul id="lista"></ul><button id="copiar" class="s">Copiar resultados</button><button id="borrar" class="s">Borrar resultados</button></section>
+</main><script src="db.js"></script><script>
+const $ = i => document.getElementById(i), hora = t => new Date(t).toLocaleTimeString('es-CR');
+const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const hayAvisos = 'Notification' in window, haySW = 'serviceWorker' in navigator, activas = new Set();
+let reg, audio, confirmar = false;
+const decir = t => $('msg').textContent = t;
+
+function info() {
+  const f = [['Instalada en la pantalla de inicio', instalada], ['Permite avisos', hayAvisos], ['Permiso concedido', hayAvisos && Notification.permission === 'granted'], ['Acepta avisos de un servidor', 'PushManager' in window], ['Puede programar avisos sin servidor', 'showTrigger' in (window.Notification?.prototype || {})]];
+  $('info').innerHTML = f.map(([t, v]) => `<li>${t}: <b class="${v ? 'ok' : 'no'}">${v ? 'sí' : 'no'}</b></li>`).join('') + (esIOS && !instalada ? '<li>En iPhone: tocá Compartir, luego "Agregar a inicio", y abrila desde ahí.</li>' : '');
+}
+function sonar() { // tres pitidos; solo suena si la página sigue viva
+  if (!audio) return;
+  for (let i = 0; i < 3; i++) { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = 880; g.gain.value = .4; o.connect(g).connect(audio.destination); o.start(audio.currentTime + i * .5); o.stop(audio.currentTime + i * .5 + .3); }
+}
+async function pintar() {
+  const l = (await todas()).sort((a, b) => b.prevista - a.prevista), ahora = Date.now();
+  $('lista').replaceChildren(...l.map(p => {
+    const li = document.createElement('li'), b = document.createElement('b'), d = document.createElement('span'), s = document.createElement('select');
+    const seg = p.llego && Math.round((p.llego - p.prevista) / 1000);
+    li.className = 'p'; b.textContent = `Prueba ${p.tipo}: ${p.caso}`;
+    d.textContent = p.llego ? `Prevista ${hora(p.prevista)}, disparada ${hora(p.llego)} (${seg} s de diferencia)` : p.prevista > ahora ? `Esperando las ${hora(p.prevista)}` : `Prevista ${hora(p.prevista)}: no se disparó`;
+    d.className = p.llego && seg <= 60 ? 'ok' : p.llego || p.prevista < ahora ? 'no' : '';
+    s.setAttribute('aria-label', '¿Qué notaste vos?');
+    ['¿Qué notaste vos?', 'Lo vi y sonó', 'Lo vi, pero sin sonido', 'Llegó tarde', 'No llegó'].forEach(t => s.add(new Option(t, t)));
+    s.value = p.nota || '¿Qué notaste vos?'; s.onchange = async () => guardar({ ...(await leer(p.id)), nota: s.value });
+    li.append(b, d, s); return li;
+  }));
+  if (!l.length) $('lista').textContent = 'Todavía no hay pruebas.';
+}
+async function disparar(p) {
+  if (activas.has(p.id)) return; activas.add(p.id);
+  const llego = Date.now(); let error;
+  try { await reg.showNotification('Hora de tu medicamento', { body: `Prueba A: ${p.caso}`, icon: 'icono-192.png', vibrate: [400, 200, 400], requireInteraction: true, tag: String(p.id) }); } catch (e) { error = e; }
+  await guardar({ ...p, llego: error ? undefined : llego }); sonar(); pintar(); decir(error ? 'El aviso falló: ' + error.message : 'El aviso se disparó.');
+}
+$('permiso').onclick = async () => { if (!hayAvisos) return decir('Este navegador no permite avisos aquí. En iPhone, instalala primero.'); await Notification.requestPermission(); info(); };
+$('programar').onclick = async () => {
+  if (!reg || !hayAvisos || Notification.permission !== 'granted') return decir('Primero tocá "Activar avisos".');
+  const m = Number($('min').value); if (!(m > 0)) return decir('Escribí cuántos minutos esperar.');
+  try { audio ||= new AudioContext(); await audio.resume(); } catch {}
+  const p = { id: Date.now(), tipo: 'A', caso: $('caso').value, prevista: Date.now() + m * 60000 };
+  await guardar(p); setTimeout(() => disparar(p), m * 60000); pintar(); decir(`Programado para las ${hora(p.prevista)}. Poné el teléfono en: ${p.caso.toLowerCase()}.`);
+};
+$('suscribir').onclick = async () => {
+  try {
+    if (Notification.permission !== 'granted') throw Error('primero tocá "Activar avisos"');
+    const k = $('clave').value.trim(), bin = Uint8Array.from(atob(k.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    if (bin.length !== 65) throw Error('la clave pública está incompleta');
+    await (await reg.pushManager.getSubscription())?.unsubscribe();
+    $('sus').value = JSON.stringify(await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bin }));
+  } catch (e) { $('sus').value = 'No se pudo: ' + e.message; }
+};
+const copiar = async (t, b) => { const o = b.textContent; try { await navigator.clipboard.writeText(t); b.textContent = 'Copiado'; } catch { b.textContent = 'No se pudo copiar'; } setTimeout(() => b.textContent = o, 2000); };
+$('copiaSus').onclick = e => copiar($('sus').value, e.target);
+$('copiar').onclick = async e => copiar(['prueba;caso;prevista;disparada;diferencia_s;observacion;telefono', ...(await todas()).map(p => [p.tipo, p.caso, hora(p.prevista), p.llego ? hora(p.llego) : 'no', p.llego ? Math.round((p.llego - p.prevista) / 1000) : '', p.nota || '', esIOS ? 'iPhone/iPad' : /Android/.test(navigator.userAgent) ? 'Android' : 'PC'].join(';'))].join('\n'), e.target);
+$('borrar').onclick = async e => { if (!confirmar) { confirmar = true; e.target.textContent = 'Tocá otra vez para borrar'; return setTimeout(() => { confirmar = false; $('borrar').textContent = 'Borrar resultados'; }, 4000); } await borrarTodo(); pintar(); };
+document.addEventListener('visibilitychange', () => document.hidden || pintar());
+(async () => { info(); pintar(); if (haySW) { await navigator.serviceWorker.register('sw.js'); reg = await navigator.serviceWorker.ready; navigator.serviceWorker.addEventListener('message', pintar); document.body.dataset.listo = 1; } })();
+</script></body></html>
